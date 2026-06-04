@@ -9,7 +9,7 @@ from config.settings import (
 
 
 def _imread(path: str) -> np.ndarray:
-    """cv2.imread workaround for Unicode/CJK paths on Windows."""
+    """cv2.imread workaround for paths containing CJK characters on Windows."""
     stream = np.fromfile(path, dtype=np.uint8)
     return cv2.imdecode(stream, cv2.IMREAD_COLOR)
 
@@ -31,21 +31,18 @@ class CVHelper:
         gray1 = cv2.cvtColor(img1, cv2.COLOR_BGR2GRAY)
         gray2 = cv2.cvtColor(img2, cv2.COLOR_BGR2GRAY)
         diff = cv2.absdiff(gray1, gray2)
-        # 只計算差異 > 10 的像素，濾除壓縮偽影與微小動畫噪點
+        # Only count pixels with difference > 10 to filter compression artifacts
         significant = np.count_nonzero(diff > 10)
         return 1.0 - significant / gray1.size
 
     def wait_for_spin_stop(self, page, screenshot_dir: str, spin_index: int) -> str:
-        """Poll canvas reel area until consecutive frames are visually identical.
+        """Poll the reel region until consecutive frames are visually identical.
 
-        Strategy:
-        - Initial 3s wait guarantees reels have physically stopped (values settled).
-        - Then pixel-detection confirms visual stability (catches no-win quickly).
-        - On timeout (win animation loops forever), returns last frame instead of
-          raising — OCR values are already correct by this point.
-        - Handles 連線異常 dialogs inline with correct y-position.
+        An initial 3 s wait guarantees reels have physically stopped and JS values
+        are settled. Pixel comparison then confirms visual stability. On timeout
+        (e.g. a looping win animation), the last captured frame is returned because
+        JS values are already correct by this point.
         """
-        # 轉輪固定在 3s 內停止；此等待確保資產/贏分數值已更新完畢
         time.sleep(3.0)
 
         stable_count = 0
@@ -59,7 +56,6 @@ class CVHelper:
             page.take_screenshot(path)
             last_path = path
 
-            # 連線異常對話框：關閉後重置比對基準
             if page.dismiss_dialog_if_any(path):
                 stable_count = 0
                 prev_reel = None
@@ -82,12 +78,11 @@ class CVHelper:
             frame += 1
             time.sleep(SPIN_POLL_INTERVAL)
 
-        # 贏錢動畫會無限循環，但數值在 3s 初始等待後已確定；直接以最後截圖讀值
-        print(f"  [WARN] Spin {spin_index} 贏錢動畫持續，以最後截圖讀取結果")
+        print(f"  [WARN] Spin {spin_index}: win animation still running at timeout, using last frame")
         return last_path
 
     def wait_for_canvas_change(self, page, screenshot_dir: str, index: int):
-        """Wait until canvas content visibly changes (e.g. after bet +/- click)."""
+        """Wait until canvas content visibly changes (e.g. after a bet +/- click)."""
         ref_path = os.path.join(screenshot_dir, f"bet_ref_{index}.png")
         page.take_screenshot(ref_path)
         ref_img = _imread(ref_path)

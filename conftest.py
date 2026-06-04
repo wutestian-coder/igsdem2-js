@@ -25,26 +25,19 @@ def driver():
 def slot_page(driver):
     driver.get(GAME_URL)
 
-    # 儲存校正截圖，方便確認座標是否正確
-    calibration_shot = os.path.join(SCREENSHOT_DIR, "calibration_login_page.png")
-    driver.save_screenshot(calibration_shot)
-
     print("\n" + "=" * 55)
-    print("瀏覽器已開啟，請完成以下步驟：")
-    print("  1. 手動登入帳號（含圖片驗證碼與簡訊 OTP）")
-    print("  2. 進入老虎機遊戲畫面（有轉輪那個）")
-    print("  3. 確認押注金額已設定為 100.00")
-    print("  [!] 程式不會自動調整押注，請手動確認")
+    print("Browser opened. Please complete the following steps:")
+    print("  1. Log in manually (CAPTCHA + SMS OTP)")
+    print("  2. Navigate to the slot game screen")
+    print("  3. Confirm the bet amount is set to 100.00")
     print("=" * 55)
-    input(">>> 確認已在遊戲畫面且押注為 100 後，按 Enter 繼續...\n")
+    input(">>> Press Enter once you are on the game screen...\n")
 
     page = SlotPage(driver)
     page.wait_for_game_loaded()
 
-    # 儲存進入遊戲後的校正截圖，確認座標設定是否正確
-    calibration_game_shot = os.path.join(SCREENSHOT_DIR, "calibration_game.png")
-    page.take_screenshot(calibration_game_shot)
-    print(f"✅ 校正截圖已儲存：{calibration_game_shot}")
-    print("   請確認截圖內容正確後再繼續\n")
+    calibration_shot = os.path.join(SCREENSHOT_DIR, "calibration_game.png")
+    page.take_screenshot(calibration_shot)
+    print(f"Calibration screenshot saved: {calibration_shot}\n")
 
     return page

@@ -19,3 +19,12 @@ BET_MINUS_POS   = (0.554, 0.81)
 
 # Reel region for visual stability detection (excludes Jackpot ticker and bottom UI bar)
 REEL_REGION = (0.38, 0.15, 0.63, 0.78)
+
+# Keywords (case-insensitive substring match against scene node names) used to detect
+# an active Free Game / Bonus Round screen. This is a best guess — confirm/adjust against
+# this game's actual node names (e.g. via the _pathFail diagnostic in slot_page.py) before
+# relying on it in production runs.
+BONUS_NODE_KEYWORDS = ["bonus", "freegame", "free_game", "freespin", "free_spin"]
+BONUS_SCAN_MAX_DEPTH = 8
+BONUS_MAX_WAIT = 120.0       # max seconds to wait for a Bonus/Free Game round to finish
+BONUS_POLL_INTERVAL = 1.0

@@ -1,3 +1,4 @@
+import json
 import os
 import time
 import cv2
@@ -6,7 +7,10 @@ from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.common.action_chains import ActionChains
-from config.settings import LOGIN_TIMEOUT, SPIN_BUTTON_POS, BET_PLUS_POS, BET_MINUS_POS, SCREENSHOT_DIR
+from config.settings import (
+    LOGIN_TIMEOUT, SPIN_BUTTON_POS, BET_PLUS_POS, BET_MINUS_POS, SCREENSHOT_DIR,
+    BONUS_NODE_KEYWORDS, BONUS_SCAN_MAX_DEPTH, BONUS_MAX_WAIT, BONUS_POLL_INTERVAL,
+)
 from utils.cv_helper import CVHelper
 
 
@@ -159,15 +163,20 @@ try {
         if not result:
             raise RuntimeError(f"JS returned empty value (type={type(result).__name__}, value={result})")
 
-        def parse(v):
+        def parse(v, field: str) -> float:
+            if v is None:
+                raise RuntimeError(
+                    f"JS read for '{field}' returned null (node not found — "
+                    f"possibly a UI/scene change such as a Bonus round)"
+                )
             try:
                 return float(str(v).replace(',', ''))
-            except Exception:
-                return 0.0
+            except (TypeError, ValueError):
+                raise RuntimeError(f"JS read for '{field}' is not numeric: {v!r}")
 
-        balance = parse(result.get('balance'))
-        win     = parse(result.get('win'))
-        bet     = parse(result.get('bet'))
+        balance = parse(result.get('balance'), 'balance')
+        win     = parse(result.get('win'), 'win')
+        bet     = parse(result.get('bet'), 'bet')
 
         print(f"  [JS] balance={balance}  win={win}  bet={bet}")
         return {'balance': balance, 'win': win, 'bet': bet}
@@ -208,6 +217,75 @@ try {
         print(f"  [stable-timeout] values did not stabilise within {max_wait}s, using last read: {result}")
         return result if result else {'balance': 0.0, 'win': 0.0, 'bet': 0.0}
 
+    def _js_check_bonus(self) -> dict:
+        """Scan the scene tree for an active node whose name matches a Bonus/Free
+        Game keyword. Best-effort: returns inactive rather than raising if cc/scene
+        is unavailable, since this check must not abort the main read flow."""
+        self._switch_to_game_iframe()
+        keywords_json = json.dumps([k.lower() for k in BONUS_NODE_KEYWORDS])
+        script = f"""
+try {{
+    if (typeof cc === 'undefined' || !cc.director || !cc.director.getScene) {{
+        return {{active: false, _unavailable: true}};
+    }}
+    var scene = cc.director.getScene();
+    if (!scene) return {{active: false, _unavailable: true}};
+
+    var keywords = {keywords_json};
+    var maxDepth = {BONUS_SCAN_MAX_DEPTH};
+    var queue = [[scene, 0]];
+
+    while (queue.length) {{
+        var pair = queue.shift();
+        var node = pair[0], depth = pair[1];
+        if (!node) continue;
+        var name = (node.name || '').toLowerCase();
+        for (var k = 0; k < keywords.length; k++) {{
+            if (name.indexOf(keywords[k]) !== -1 && node.active !== false) {{
+                return {{active: true, nodeName: node.name}};
+            }}
+        }}
+        if (depth < maxDepth && node.children) {{
+            for (var c = 0; c < node.children.length; c++) {{
+                queue.push([node.children[c], depth + 1]);
+            }}
+        }}
+    }}
+    return {{active: false}};
+}} catch (err) {{
+    return {{active: false, _jsError: true, message: String(err)}};
+}}
+"""
+        return self.driver.execute_script(script)
+
+    def is_bonus_active(self) -> dict:
+        """Best-effort check for an active Free Game / Bonus Round node in the scene."""
+        result = self._js_check_bonus()
+        if not isinstance(result, dict):
+            return {'active': False, 'node_name': None}
+        return {'active': bool(result.get('active')), 'node_name': result.get('nodeName')}
+
+    def wait_for_bonus_to_finish(self, max_wait: float = BONUS_MAX_WAIT,
+                                  poll: float = BONUS_POLL_INTERVAL) -> bool:
+        """If a Free Game / Bonus round is active, wait for it to end before the
+        caller reads final balance/win — bonus rounds run multiple sub-spins
+        before settling, so reading too early would capture a transitional value.
+        Returns True if a bonus round was detected during this call."""
+        status = self.is_bonus_active()
+        if not status['active']:
+            return False
+
+        print(f"  [bonus] Free Game/Bonus detected (node='{status['node_name']}'), waiting for it to finish...")
+        deadline = time.time() + max_wait
+        while time.time() < deadline:
+            time.sleep(poll)
+            status = self.is_bonus_active()
+            if not status['active']:
+                print("  [bonus] Bonus round finished.")
+                return True
+        print(f"  [bonus][WARN] Bonus round still active after {max_wait}s, proceeding anyway.")
+        return True
+
     def click_spin(self):
         self._click_at(*SPIN_BUTTON_POS)
 
@@ -218,16 +296,29 @@ try {
         self._click_at(*BET_MINUS_POS)
 
     def set_bet(self, target_bet: float, screenshot_dir: str, max_steps: int = 100) -> float:
-        """Adjust bet to target_bet by clicking +/-, confirmed via JS after each step."""
+        """Adjust bet to target_bet by clicking +/-, confirmed via JS after each step.
+        Fails fast on oscillation (e.g. the bet step size doesn't divide evenly into
+        the target, so +/- just bounces between two values) instead of burning through
+        the full max_steps budget."""
+        seen = {}
+        current = self.read_bet()
         for step in range(max_steps):
-            current = self.read_bet()
             if abs(current - target_bet) <= 0.5:
                 return current
+
+            seen[current] = seen.get(current, 0) + 1
+            if seen[current] >= 3:
+                raise RuntimeError(
+                    f"set_bet oscillating: value {current} seen {seen[current]}x without "
+                    f"reaching target {target_bet} (bet step size likely doesn't align with target)"
+                )
+
             if current < target_bet:
                 self.click_bet_plus()
             else:
                 self.click_bet_minus()
             time.sleep(0.3)
+            current = self.read_bet()
         raise RuntimeError(
             f"set_bet failed: could not reach {target_bet} in {max_steps} steps, last value {current}"
         )

@@ -58,13 +58,16 @@ def test_slot_cashflow(slot_page, test_config):
             slot_page.take_screenshot(shot_before)
             balance_before = slot_page.read_balance(shot_before)
 
-            bet_ocr = slot_page.read_bet(shot_before)
-            bet = target_bet if bet_ocr > 0 and abs(bet_ocr - target_bet) / target_bet > 0.5 else bet_ocr
+            bet = slot_page.read_bet(shot_before)
+            if target_bet > 0 and abs(bet - target_bet) / target_bet > 0.5:
+                print(f"  [{i:02d}][WARN] bet read as {bet:.2f}, expected ~{target_bet:.2f} "
+                      f"(deviation > 50%) — using actual read value in cash-flow check")
 
             slot_page.click_spin()
             shot_after = slot_page.wait_for_spin_to_stop(SCREENSHOT_DIR, i)
 
             slot_page.dismiss_dialog_if_any(shot_after)
+            bonus_triggered = slot_page.wait_for_bonus_to_finish()
             stable = slot_page.read_stable(max_wait=10.0, poll=0.4, stable_count=3)
             win = stable['win']
             balance_after = stable['balance']
@@ -78,6 +81,7 @@ def test_slot_cashflow(slot_page, test_config):
                 balance_after=balance_after,
                 result=CashFlowResult.PASS,
                 screenshot_path=shot_after,
+                bonus_triggered=bonus_triggered,
             )
             record.result = verify_cashflow(record)
 
